@@ -1,0 +1,76 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    name: a-Shell unsigned IPA
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Checkout a-Shell source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: holzschu/a-shell
+          ref: f22f25957ba8367f4757f45f73c6bf325e179ad1
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: '0.11.21'
+      - name: Check toolchain
+        run: xcodebuild -version
+      - name: Build unsigned a-Shell (device)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          uv run ci/build-app.py build a-Shell device || status=$?
+          if [ -f "$GITHUB_STEP_SUMMARY" ]; then cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/app-build-summary.md"; fi
+          exit "$status"
+      - name: Upload build summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-build-summary
+          path: ${{ runner.temp }}/app-build-summary.md
+          if-no-files-found: ignore
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=".build/app/a-Shell-device/Build/Products/Debug-iphoneos/a-Shell.app"
+          test -d "$APP"
+          rm -rf Payload a-Shell-unsigned.ipa
+          mkdir Payload
+          ditto "$APP" "Payload/a-Shell.app"
+          zip -qry a-Shell-unsigned.ipa Payload
+          ls -lh a-Shell-unsigned.ipa
+          shasum -a 256 a-Shell-unsigned.ipa | tee a-Shell-unsigned.ipa.sha256
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$APP/Info.plist"
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: a-Shell-unsigned-ipa
+          path: |
+            a-Shell-unsigned.ipa
+            a-Shell-unsigned.ipa.sha256
+          if-no-files-found: error
+      - name: Publish IPA to release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="a-shell-ipa-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$tag" a-Shell-unsigned.ipa a-Shell-unsigned.ipa.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "a-Shell unsigned IPA ($tag)" \
+            --notes "Unsigned a-Shell IPA built from holzschu/a-shell@f22f25957ba8367f4757f45f73c6bf325e179ad1 with GitHub Actions."
